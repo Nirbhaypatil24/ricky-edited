@@ -34,7 +34,7 @@ class FareSyncService:
         """
         while self.running:
             try:
-                url = f"{self.base_url}/api/fare/get"
+                url = f"{self.base_url}/api/fares/rate"  # Adjusted endpoint
                 response = self.session.get(url, timeout=5)
 
                 if response.status_code == 200:
@@ -66,21 +66,21 @@ class FareSyncService:
     def _send_to_backend(self, passenger_id, ride_data):
         try:
             payload = {
-                "rideId": ride_data["ride_id"],
-                "driverId": self.driver_id,
-                "passengerId": str(passenger_id + 1),
+                "ride_id": ride_data["ride_id"],
+                "driver_id": self.driver_id,
+                "passenger_id": str(passenger_id + 1),
 
-                "startTime": ride_data["start_time"].isoformat(),
-                "endTime": ride_data["end_time"].isoformat(),
+                "start_time": ride_data["start_time"].strftime("%Y-%m-%d %H:%M:%S"),
+                "end_time": ride_data["end_time"].strftime("%Y-%m-%d %H:%M:%S"),
 
-                "startLatitude": ride_data["start_location"][0],
-                "startLongitude": ride_data["start_location"][1],
-                "endLatitude": ride_data["end_location"][0],
-                "endLongitude": ride_data["end_location"][1],
+                "start_latitude": ride_data["start_location"][0],
+                "start_longitude": ride_data["start_location"][1],
+                "end_latitude": ride_data["end_location"][0],
+                "end_longitude": ride_data["end_location"][1],
 
-                "distanceKm": ride_data["total_distance_km"],
-                "fareAmount": ride_data["fare_amount"],
-                "fareRate": ride_data["fare_rate_per_km"]
+                "total_distance_km": ride_data["total_distance_km"],
+                "fare_amount": ride_data["fare_amount"],
+                "fare_rate_per_km": ride_data["fare_rate_per_km"]
             }
 
             url = f"{self.base_url}/api/fares/autometer"

@@ -18,49 +18,54 @@ class FareCalculator(QObject):
     duration_updated = pyqtSignal(int)  # duration in minutes
     
     def __init__(self, gps_manager, fare_rate_per_km=12.0):
-        super().__init__()
-        self.gps_manager = gps_manager
-        self.fare_rate_per_km = fare_rate_per_km
-        self.running = False
-        self.thread = None
-        
-        # Real-time GPS tracking
-        self.last_gps_update = time.time()
-        self.current_location = None
-        
-        # Passenger states (3 passengers for sharing mode)
-        self.passengers = {}
-        for i in range(3):
-            self.passengers[i] = {
-                'onboard': False,
-                'fare': 0.0,
-                'start_location': None,
-                'last_location': None,
-                'start_time': None,
-                'total_distance': 0.0,
-                'ride_id': None,
-                'waiting_time': 0.0  # Time spent stationary
-            }
-        
-        # Private mode state
-        self.private_mode_active = False
-        self.private_fare = 0.0
-        self.private_start_location = None
-        self.private_last_location = None
-        self.private_start_time = None
-        self.private_distance = 0.0
-        self.private_waiting_time = 0.0
-        
-        # Speed-based calculations
-        self.minimum_speed_threshold = 2.0  # km/h - below this is considered waiting
-        
-        self.lock = threading.Lock()
-        
-        # Connect to GPS signals
-        self.gps_manager.location_updated.connect(self._on_location_update)
-        self.gps_manager.speed_updated.connect(self._on_speed_update)
-        
-        print("💰 Fare Calculator initialized with real GPS integration")
+      super().__init__()
+      self.gps_manager = gps_manager
+      self.fare_rate_per_km = fare_rate_per_km
+      self.running = False
+      self.thread = None
+
+      self.gps_stale_threshold = 60  # seconds
+      self.distance_source = "GPS"  # GPS or ROTARY
+    
+    # Real-time GPS tracking
+      self.last_gps_update = time.time()          # loop timing
+      self.last_valid_gps_time = time.time()      # ✅ REAL GPS heartbeat
+      self.current_location = None
+    
+    # Passenger states (3 passengers for sharing mode)
+      self.passengers = {}
+      for i in range(3):
+        self.passengers[i] = {
+            'onboard': False,
+            'fare': 0.0,
+            'start_location': None,
+            'last_location': None,
+            'start_time': None,
+            'total_distance': 0.0,
+            'ride_id': None,
+            'waiting_time': 0.0  # Time spent stationary
+        }
+    
+    # Private mode state
+      self.private_mode_active = False
+      self.private_fare = 0.0
+      self.private_start_location = None
+      self.private_last_location = None
+      self.private_start_time = None
+      self.private_distance = 0.0
+      self.private_waiting_time = 0.0
+    
+    # Speed-based calculations
+      self.minimum_speed_threshold = 2.0  # km/h - below this is considered waiting
+    
+      self.lock = threading.Lock()
+    
+    # Connect to GPS signals
+      self.gps_manager.location_updated.connect(self._on_location_update)
+      self.gps_manager.speed_updated.connect(self._on_speed_update)
+    
+      print("💰 Fare Calculator initialized with real GPS integration")
+
 
     def start(self):
         """Start fare calculation thread"""
@@ -70,8 +75,9 @@ class FareCalculator(QObject):
         print("💰 Fare Calculator started with GPS tracking")
 
     def _on_location_update(self, lat, lon):
-        """Handle GPS location updates"""
-        self.current_location = (lat, lon)
+      self.current_location = (lat, lon)
+      self.last_valid_gps_time = time.time()
+
 
     def _on_speed_update(self, speed):
         """Handle GPS speed updates"""
@@ -79,65 +85,86 @@ class FareCalculator(QObject):
         self.current_speed = speed
 
     def _calculation_loop(self):
-        """Main fare calculation loop using real GPS data"""
-        while self.running:
-            try:
-                current_location = self.gps_manager.get_location()
-                current_speed = self.gps_manager.get_speed()
-                current_time = time.time()
-                time_delta = current_time - self.last_gps_update
-                
-                if current_location and time_delta >= 1.0:  # Update every second
-                    with self.lock:
-                        # Update sharing mode passengers
-                        for pid, passenger in self.passengers.items():
-                            if passenger['onboard']:
-                                self._update_passenger_fare(
-                                    pid, passenger, current_location, current_speed, time_delta
-                                )
-                        
-                        # Update private mode
-                        if self.private_mode_active:
-                            self._update_private_fare(current_location, current_speed, time_delta)
+      """Main fare calculation loop using real GPS data"""
+      while self.running:
+        try:
+            current_location = self.gps_manager.get_location()
+            current_speed = self.gps_manager.get_speed()
+            current_time = time.time()
+
+            # 🔧 CHANGE 3 — GPS stale detection & source toggle (STATE ONLY)
+            gps_stale_duration = current_time - self.last_valid_gps_time
+
+            if gps_stale_duration > self.gps_stale_threshold:
+                if self.distance_source != "ROTARY":
+                    print("⚠️ GPS stale > 60s. Switching to ROTARY distance calculation")
+                    self.distance_source = "ROTARY"
+            else:
+                if self.distance_source != "GPS":
+                    print("✅ GPS signal restored. Switching back to GPS distance calculation")
+                    self.distance_source = "GPS"
+            # 🔧 END CHANGE 3
+
+            time_delta = current_time - self.last_gps_update
+            
+            if current_location and time_delta >= 1.0:  # Update every second
+                with self.lock:
+                    # Update sharing mode passengers
+                    for pid, passenger in self.passengers.items():
+                        if passenger['onboard']:
+                            self._update_passenger_fare(
+                                pid, passenger, current_location, current_speed, time_delta
+                            )
                     
-                    self.last_gps_update = current_time
+                    # Update private mode
+                    if self.private_mode_active:
+                        self._update_private_fare(
+                            current_location, current_speed, time_delta
+                        )
                 
-                time.sleep(0.5)  # Check every 500ms for responsive updates
-                
-            except Exception as e:
-                print(f"❌ Fare calculation error: {e}")
-                time.sleep(1)
+                self.last_gps_update = current_time
+            
+            time.sleep(0.5)  # Check every 500ms for responsive updates
+            
+        except Exception as e:
+            print(f"❌ Fare calculation error: {e}")
+            time.sleep(1)
+
 
     def _update_passenger_fare(self, pid, passenger, current_location, current_speed, time_delta):
-        """Update fare for individual passenger using real GPS"""
-        if not passenger['last_location']:
-            passenger['last_location'] = current_location
-            return
-        
-        # Calculate distance moved
+      """Update fare for individual passenger using real GPS"""
+      if not passenger['last_location']:
+        passenger['last_location'] = current_location
+        return
+    
+      # Calculate distance moved (SOURCE-BASED)
+      if self.distance_source == "GPS":
         distance_moved = self._calculate_distance(
             passenger['last_location'], current_location
         )
+      else:
+        distance_moved = self._get_rotary_distance(time_delta)
+    
+      # Only count significant movement (> 5 meters)
+      if distance_moved > 0.005:  # 5 meters in km
+        # Distance-based fare
+        distance_fare = distance_moved * self.fare_rate_per_km
+        passenger['fare'] += distance_fare
+        passenger['total_distance'] += distance_moved
         
-        # Only count significant movement (> 5 meters)
-        if distance_moved > 0.005:  # 5 meters in km
-            # Distance-based fare
-            distance_fare = distance_moved * self.fare_rate_per_km
-            passenger['fare'] += distance_fare
-            passenger['total_distance'] += distance_moved
-            
-            # Update last location
-            passenger['last_location'] = current_location
-        
-        # Add waiting time charges if speed is low
-        if current_speed < self.minimum_speed_threshold:
-            waiting_charge_per_minute = 2.0  # ₹2 per minute waiting
-            waiting_charge = (time_delta / 60.0) * waiting_charge_per_minute
-            passenger['fare'] += waiting_charge
-            passenger['waiting_time'] += time_delta / 60.0
-        
-        # Emit fare update
-        self.fare_updated.emit(pid, passenger['fare'])
+        # Update last location
+        passenger['last_location'] = current_location
+    
+    # Add waiting time charges if speed is low
+      if current_speed < self.minimum_speed_threshold:
+        waiting_charge_per_minute = 2.0  # ₹2 per minute waiting
+        waiting_charge = (time_delta / 60.0) * waiting_charge_per_minute
+        passenger['fare'] += waiting_charge
+        passenger['waiting_time'] += time_delta / 60.0
+    
+    # Emit fare update
+      self.fare_updated.emit(pid, passenger['fare'])
+
     
     def finalize_all_rides(self):
         """Force complete all active passenger rides and private mode"""
@@ -159,41 +186,45 @@ class FareCalculator(QObject):
 
 
     def _update_private_fare(self, current_location, current_speed, time_delta):
-        """Update private mode fare using real GPS"""
-        if not self.private_last_location:
-            self.private_last_location = current_location
-            return
-        
-        # Calculate distance moved
+      """Update private mode fare using real GPS"""
+      if not self.private_last_location:
+        self.private_last_location = current_location
+        return
+    
+    # Calculate distance moved (SOURCE-BASED)
+      if self.distance_source == "GPS":
         distance_moved = self._calculate_distance(
             self.private_last_location, current_location
         )
+      else:
+        distance_moved = self._get_rotary_distance(time_delta)
+    
+    # Only count significant movement
+      if distance_moved > 0.005:  # 5 meters
+        distance_fare = distance_moved * self.fare_rate_per_km
+        self.private_fare += distance_fare
+        self.private_distance += distance_moved
         
-        # Only count significant movement
-        if distance_moved > 0.005:  # 5 meters
-            distance_fare = distance_moved * self.fare_rate_per_km
-            self.private_fare += distance_fare
-            self.private_distance += distance_moved
-            
-            self.private_last_location = current_location
-            
-            # Emit updates
-            self.total_fare_updated.emit(self.private_fare)
-            self.distance_updated.emit(self.private_distance)
+        self.private_last_location = current_location
         
-        # Add waiting charges
-        if current_speed < self.minimum_speed_threshold:
-            waiting_charge_per_minute = 2.0
-            waiting_charge = (time_delta / 60.0) * waiting_charge_per_minute
-            self.private_fare += waiting_charge
-            self.private_waiting_time += time_delta / 60.0
-            
-            self.total_fare_updated.emit(self.private_fare)
+        # Emit updates
+        self.total_fare_updated.emit(self.private_fare)
+        self.distance_updated.emit(self.private_distance)
+    
+    # Add waiting charges
+      if current_speed < self.minimum_speed_threshold:
+        waiting_charge_per_minute = 2.0
+        waiting_charge = (time_delta / 60.0) * waiting_charge_per_minute
+        self.private_fare += waiting_charge
+        self.private_waiting_time += time_delta / 60.0
         
-        # Update duration
-        if self.private_start_time:
-            duration_minutes = (datetime.now() - self.private_start_time).total_seconds() / 60
-            self.duration_updated.emit(int(duration_minutes))
+        self.total_fare_updated.emit(self.private_fare)
+    
+    # Update duration
+      if self.private_start_time:
+        duration_minutes = (datetime.now() - self.private_start_time).total_seconds() / 60
+        self.duration_updated.emit(int(duration_minutes))
+
 
     def _calculate_distance(self, loc1, loc2):
         """Calculate distance between two coordinates using GPS manager"""
@@ -274,6 +305,13 @@ class FareCalculator(QObject):
                     'waiting_time': 0.0,
                     'ride_id': None
                 })
+    def _get_rotary_distance(self, time_delta):
+      """
+      TODO:
+      Read rotary encoder pulses
+      Convert pulses -> wheel rotations -> distance (km)
+      """
+      return 0.0
 
     def start_private_mode(self):
         """Start private mode fare calculation with GPS reset"""
